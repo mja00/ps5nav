@@ -1,0 +1,23 @@
+[Unit]
+Description=PS5 wired controller (FunctionFS USB gadget)
+# The PS5 powers the Pi, so after a console panic this is what the "turn off
+# properly" screen waits on. Start as early as configfs exists: no local-fs,
+# swap or network ordering (those land at ~40s on a Zero W).
+DefaultDependencies=no
+Requires=sys-kernel-config.mount
+After=sys-kernel-config.mount systemd-modules-load.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+# -S: stdlib only, skip site. -m: run the precompiled module instead of a script.
+Environment=PYTHONPATH=/usr/local/lib/ps5pad
+ExecStart=/usr/bin/python3 -S -u -m ps5padd
+# One ARM11 core shared with the rest of boot: let the pad win.
+Nice=-15
+IOSchedulingClass=realtime
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=sysinit.target
