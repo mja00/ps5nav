@@ -27,6 +27,10 @@ ps5nav goto guide                    # Settings > Guide & Tips > "User's Guide" 
 ps5nav goto guide-open               # ...and open it (a WebKit page)
 ps5nav goto game:"Minecraft"         # focus a game's home tile
 ps5nav goto game:"Minecraft" --launch --wait-port 8080   # Cross, then wait for console_ip:8080
+ps5nav goto media:"ViceTuner"        # switch to the Media tab, focus an app tile
+ps5nav goto media:"Payload Portal" --launch --wait-port 9021   # Media app, Cross, wait for a port
+ps5nav goto jailbreak                # launch the configured autoloader under Media ([jailbreak] in config)
+ps5nav goto restart                  # reboot (Power > Restart PS5; picks Restart by description, aborts if unsure)
 ps5nav close-game                    # control center > switcher > Close Game
 ps5nav press cross [--n 2] [--hold 1000]   # one input, then report the screen
 ps5nav ocrd start|stop|status
@@ -53,8 +57,8 @@ driving `ps5nav` fails with `busy: pad in use by pid N: ...` (exit 3) unless giv
 | Part | What |
 |------|------|
 | Pad | Raspberry Pi Zero W (any Linux board with a USB device controller works) on a PS5 USB port, running `pi/ps5padd.py`. |
-| Screen | Any HDMI capture that serves a still frame over HTTP (`hdmi_url`, 1280x720 expected). |
-| OCR | A GPU with ~8 GB free for [baidu/Unlimited-OCR](https://huggingface.co/baidu/Unlimited-OCR) (bf16, ~7 GB). Tested on a Radeon RX 7900 XT with ROCm. |
+| Screen | Any HDMI capture that serves a still frame over HTTP (`hdmi_url`); 720p or 1080p (the UI heuristics scale). |
+| OCR | `tesseract` (default backend, fast, reads the Latin UI well at 1080p), or a GPU with ~8 GB free for [baidu/Unlimited-OCR](https://huggingface.co/baidu/Unlimited-OCR) (the `model` backend; needed for non-Latin tiles e.g. Japanese game titles). |
 
 ## Install
 
@@ -71,6 +75,17 @@ hf download baidu/Unlimited-OCR --revision 17613a82366d5139300f00cf8984aef90dbfe
 starts the daemon itself as a memory-capped systemd user unit (`ps5ocr`), using
 `ocr_python` (default: the interpreter running `ps5nav`).
 
+**Tesseract backend** (`ocr_backend = "tesseract"`, the default): install tesseract and
+drop an English model where `tessdata_dir` points (no daemon, no GPU):
+
+```sh
+mkdir -p ~/.local/share/ps5ocr/tessdata
+curl -L -o ~/.local/share/ps5ocr/tessdata/eng.traineddata \
+  https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata
+```
+
+Set `ocr_backend = "model"` to use the GPU daemon instead (reads non-Latin tiles).
+
 ### Config
 
 `~/.config/ps5nav/config.toml` (every key can also be set as `PS5NAV_<KEY>`):
@@ -83,6 +98,15 @@ user = "Alice"                       # account to pick on "Who's using this cont
 
 [game_aliases]                       # name you type -> text on the tile
 "ff7" = ["ファイナルファンタジーVII"]
+
+[media_aliases]                      # same, for tiles under the Media tab
+"autoloader" = ["Payload Portal"]
+
+[jailbreak]                          # `goto jailbreak`: launch the autoloader under Media
+app = "autoloader"                   # media tile to launch (resolved via media_aliases)
+port = 9021                          # wait for console_ip:port after launch (0 = don't wait)
+retries = 8                          # close+reopen the flaky exploit app until the port opens
+restart_every = 0                    # reboot after this many fails in a row (0 = off; `goto restart` is manual)
 ```
 
 ### The pad (Pi Zero W)

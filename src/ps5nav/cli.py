@@ -89,6 +89,20 @@ def main():
                 f = nav.to_guide(args.user, open_it=t == "guide-open")
             elif t.startswith("game:"):
                 f = nav.to_game(args.user, t[5:], launch=args.launch, port=args.wait_port)
+            elif t.startswith("media:"):
+                name = t[6:]
+                f = nav.to_app(args.user, name, launch=args.launch, port=args.wait_port, tab="Media",
+                               aliases=CONFIG.media_aliases.get(name.lower(), ()))
+            elif t == "restart":
+                f = nav._restart_console(args.user)
+            elif t == "jailbreak":
+                if not CONFIG.jailbreak_app:
+                    sys.exit("jailbreak: set [jailbreak] app in config.toml (the Media tile to launch)")
+                f = nav.to_app(args.user, CONFIG.jailbreak_app, launch=True,
+                               port=args.wait_port or (CONFIG.jailbreak_port or None), tab="Media",
+                               aliases=CONFIG.media_aliases.get(CONFIG.jailbreak_app.lower(), ()),
+                               reopen_retries=CONFIG.jailbreak_retries,
+                               restart_every=CONFIG.jailbreak_restart_every)
             else:
                 sys.exit("unknown target %r" % t)
     except PadBusy as exc:

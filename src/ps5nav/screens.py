@@ -42,6 +42,29 @@ def _home_focus(f):
     return max(row, key=lambda b: len(b["text"])) if row else None
 
 
+def _tab_active(f):
+    """The active home top tab (Games/Media) as a block, or None.
+
+    The tabs sit at the top-left; the active one is drawn bright white, the other dim grey
+    (the cursor, separately, wears an outline box). OCR gives both, so pick the brighter
+    label box. The brightness gap (white vs grey glyphs) is wide; verified on live frames.
+    """
+    tabs = [b for b in f.blocks if b["text"].strip().lower() in ("games", "media")
+            and center(b)[1] < f.h * 0.13 and center(b)[0] < f.w * 0.45]
+    if not tabs:
+        return None
+    px = f.img.load()
+
+    def bright(b):
+        x0, y0, x1, y1 = (int(v) for v in b["box"])
+        xs = range(max(0, x0), min(f.w, x1), 2)
+        ys = range(max(0, y0), min(f.h, y1), 2)
+        n = len(xs) * len(ys) or 1
+        return sum(px[x, y] for x in xs for y in ys) / n
+
+    return max(tabs, key=bright)
+
+
 def _dock_label(f):
     # The focused dock icon's name sits above it ("Home", "Power", a game); read from the
     # band over the ring found in pixels (SCREENS["control_center"]["labels"]).
@@ -62,7 +85,7 @@ SCREENS = {
     # name: test (first match wins, order matters), optional focus finder
     "control_center": {"test": lambda f: f.dock_visible(), "focus": _cc_focus,
                        "labels": _dock_label_band},
-    "press_ps": {"test": lambda f: f.has("press the ps button")},
+    "press_ps": {"test": lambda f: f.has("ps button") and f.has("controller")},
     "picker": {"test": lambda f: f.has("using this controller"), "focus": _picker_focus},
     "crash_report": {"test": lambda f: f.has("error has occurred") or f.has("report this")},
     # System error dialogs carry a code like WV-109144-9 / CE-108255-1 and an OK button.

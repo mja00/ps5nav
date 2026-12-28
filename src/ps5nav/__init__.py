@@ -4,6 +4,9 @@
     ps5nav read [--json] [--file F]    # OCR the live screen, or a saved frame
     ps5nav goto home | settings | "settings/System/System Software" | guide | guide-open
     ps5nav goto game:"Name" [--launch [--wait-port PORT]]
+    ps5nav goto media:"Name" [--launch [--wait-port PORT]]   # Media-tab app tile
+    ps5nav goto jailbreak              # launch the configured autoloader ([jailbreak] in config)
+    ps5nav goto restart                # reboot the console (Power > Restart PS5, description-verified)
     ps5nav close-game                  # control center > switcher > Close Game
     ps5nav press cross [--n 2] [--hold 1000]
     ps5nav ocrd start|stop|status

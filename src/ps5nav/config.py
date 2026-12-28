@@ -11,6 +11,15 @@
 
     [game_aliases]                   # name you type -> text on the tile (tile labels may not be Latin)
     "ff7" = ["ファイナルファンタジーVII"]
+
+    [media_aliases]                  # like game_aliases, but for tiles under the Media tab
+    "autoloader" = ["PS5 Payload"]
+
+    [jailbreak]                      # `goto jailbreak`: launch the autoloader under Media
+    app = "autoloader"               # media tile to launch (matched via media_aliases)
+    port = 9021                      # wait for console_ip:port after launch (0 = don't wait)
+    retries = 8                      # close+reopen the flaky exploit app this many times until port opens
+    restart_every = 0                # reboot after this many fails (0 = off); picks Restart by description, aborts if unsure
 """
 import os
 import sys
@@ -30,9 +39,17 @@ class Config:
     user: str = ""
     ocr_url: str = "http://127.0.0.1:8095"
     ocr_python: str = sys.executable
+    ocr_backend: str = "tesseract"   # "tesseract" (fast, Latin UI) or "model" (ps5ocr daemon, non-Latin)
+    ocr_lang: str = "eng"
+    tessdata_dir: Path = Path.home() / ".local/share/ps5ocr/tessdata"
     shots_dir: Path = Path.home() / ".cache/ps5nav/shots"
     lock_path: Path = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "ps5nav-pad.lock"
     game_aliases: dict = field(default_factory=dict)
+    media_aliases: dict = field(default_factory=dict)
+    jailbreak_app: str = ""
+    jailbreak_port: int = 0
+    jailbreak_retries: int = 8
+    jailbreak_restart_every: int = 0   # auto-reboot off by default; the reopen loop lands the exploit fast
 
 
 def load():
@@ -51,6 +68,13 @@ def load():
             value = int(value)
         setattr(cfg, name, value)
     cfg.game_aliases = {k.lower(): tuple(v) for k, v in cfg.game_aliases.items()}
+    cfg.media_aliases = {k.lower(): tuple(v) for k, v in cfg.media_aliases.items()}
+    jb = data.get("jailbreak", {})
+    cfg.jailbreak_app = os.environ.get("PS5NAV_JAILBREAK_APP", jb.get("app", cfg.jailbreak_app))
+    cfg.jailbreak_port = int(os.environ.get("PS5NAV_JAILBREAK_PORT", jb.get("port", cfg.jailbreak_port)))
+    cfg.jailbreak_retries = int(os.environ.get("PS5NAV_JAILBREAK_RETRIES", jb.get("retries", cfg.jailbreak_retries)))
+    cfg.jailbreak_restart_every = int(os.environ.get("PS5NAV_JAILBREAK_RESTART_EVERY",
+                                                     jb.get("restart_every", cfg.jailbreak_restart_every)))
     return cfg
 
 

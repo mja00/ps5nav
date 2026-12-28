@@ -8,7 +8,7 @@ from PIL import Image
 from .config import CONFIG
 from .ocr import grab_hdmi, ocrd_start
 from .pad import Pad
-from .screens import _dock_label, _home_focus, _picker_focus, read_frame
+from .screens import _dock_label, _home_focus, _picker_focus, _tab_active, read_frame
 from .util import center, log, similar
 
 
@@ -249,10 +249,205 @@ class Nav:
 
     def to_game(self, user, name, launch=False, port=None):
         f = self.to_home(user)
+        f = self._select_tab(f, "Games")   # games live under the Games tab; switch if on Media
+        wanted = [name.lower()] + [a.lower() for a in CONFIG.game_aliases.get(name.lower(), ())]
+        f = self._walk_tiles(f, wanted, launch, "game %r" % name, start=("play game",))
+        if launch and port:
+            f = self._wait_launch(port)
+        return f
+
+    def to_app(self, user, name, launch=False, port=None, tab=None, aliases=(),
+               reopen_retries=0, restart_every=0, wait_s=90):
+        """Focus (and optionally launch) a home tile, first switching to `tab` (e.g. Media).
+
+        Media apps show a "Start"/"Play"/"Open" button rather than "Play Game". For a flaky
+        WebKit exploit host (the jailbreak autoloader), reopen_retries closes the app (Circle)
+        and relaunches it from the tile until `port` opens -- a fresh run each time. Every
+        restart_every consecutive failures (>0), reboot the console instead of just reopening,
+        since a fresh boot often clears a wedged exploit state.
+        """
+        wanted = [name.lower()] + [a.lower() for a in aliases]
+        start = ("play game", "start", "play", "open", "resume")
+        tries = (reopen_retries + 1) if (launch and port) else 1
+        for attempt in range(tries):
+            f = self.to_home(user)
+            if tab:
+                f = self._select_tab(f, tab)
+            f = self._walk_tiles(f, wanted, launch, "app %r" % name, start=start)
+            if not (launch and port):
+                return f
+            if not CONFIG.console_ip:
+                raise RuntimeError("console_ip is not set; needed to wait for port %d" % port)
+            if self._wait_loader(port, wait_s):
+                log("%s:%d open" % (CONFIG.console_ip, port))
+                return self.shot()
+            if attempt < tries - 1:
+                fails = attempt + 1
+                if restart_every and fails % restart_every == 0:
+                    log("port %d not up after %d tries; restarting the console" % (port, fails))
+                    self._restart_console(user)
+                else:
+                    log("port %d not up; closing %r and reopening (retry %d/%d)"
+                        % (port, name, fails, reopen_retries))
+                    self._close_app()
+        raise RuntimeError("%s:%d did not open (%d reopen%s)"
+                           % (CONFIG.console_ip, port, reopen_retries, "" if reopen_retries == 1 else "s"))
+
+    def _wait_launch(self, port, wait_s=90):
+        if not CONFIG.console_ip:
+            raise RuntimeError("console_ip is not set; needed to wait for port %d" % port)
+        if not wait_port(CONFIG.console_ip, port, wait_s):
+            raise RuntimeError("%s:%d did not open within %d s" % (CONFIG.console_ip, port, wait_s))
+        log("%s:%d open" % (CONFIG.console_ip, port))
+        return self.shot()
+
+    def _wait_loader(self, port, timeout, static_s=8.0):
+        """Wait for the loader `port`, bailing out early when the exploit has clearly finished.
+
+        The exploit host's log scrolls continuously while it runs, then freezes -- either it
+        succeeds (and the port opens) or it fails (showing a static "Something failed" banner
+        that is too small/low-contrast for reliable OCR). So poll the port fast, and watch raw
+        HDMI frames (no OCR): once the page stops changing for static_s with the port still
+        shut, the run is done and failed -- reopen at once instead of sitting out the timeout.
+        """
+        deadline = time.monotonic() + timeout
+        start = time.monotonic()
+        try:
+            _, last = self._capture()
+        except (RuntimeError, OSError):
+            last = None
+        last_change = time.monotonic()
+        while time.monotonic() < deadline:
+            if _port_open(CONFIG.console_ip, port):
+                return True
+            time.sleep(2)
+            try:
+                _, img = self._capture()
+            except (RuntimeError, OSError):
+                continue
+            if last is None or not similar(img, last, tol=1.5):
+                last, last_change = img, time.monotonic()
+            elif time.monotonic() - start > 10 and time.monotonic() - last_change > static_s:
+                log("exploit page went static with the port still shut; reopening")
+                return False
+        return False
+
+    def _close_app(self):
+        """Close a running webview/homebrew app: Circle exits it to home.
+
+        A pad reconnect ("Controller Disconnected") delays -- not drops -- the press, so
+        press once and wait patiently for home rather than re-pressing.
+        """
+        return self.act("circle", lambda g: g.screen == "home", "app closed to home", timeout=20)
+
+    def _restart_console(self, user):
+        """Restart the console: control center -> Power dock icon -> Restart PS5, then wait
+        for it to reboot back to a usable home. A fresh boot clears a wedged exploit run.
+
+        Reaching Power is deterministic (the dock wraps, so from Home one Left lands on the
+        rightmost Power icon) rather than matching its OCR'd label, which flakes. Two gates
+        guard against ever hitting Turn Off: the power menu must actually appear, and the
+        focused row must read "restart" before Cross -- otherwise it aborts without pressing.
+        """
+        self.to_home(user)   # reach a known state first (handles press-PS, picker, apps, webviews)
+        f = self.act("ps", lambda g: g.screen == "control_center", "control center")
+        f = self.act("down", lambda g: _dock_label(g) is not None, "dock focus")
+        for _ in range(12):   # ensure we're on Home (leftmost) so the wrap reaches Power
+            lab = _dock_label(f)
+            if lab and "home" in lab["text"].lower():
+                break
+            before = f
+            f = self.act("left", lambda g: _dock_label(g) != _dock_label(before), "dock to home", timeout=3)
+        self.pad.press("left")   # dock wraps: Home -> rightmost -> Power
+        time.sleep(self.settle_s)
+        # Open the power menu with a SINGLE Cross, then wait -- NEVER let act re-press on a
+        # transition misread: a second Cross lands on the menu's default "Enter Rest Mode"
+        # (that bug put the console into rest mode). If it doesn't open, abort with no re-press.
+        self.pad.press("cross")
+        try:
+            f = self.wait(lambda g: g.screen == "power", 6, "power menu")
+        except RuntimeError:
+            raise RuntimeError("restart: power menu did not open after one Cross; aborted (no re-press)")
+        # Move focus onto Restart, recognised by its expanded description ("restart your PS5"):
+        # the focus outline is unreliable here, but only the focused row shows its description,
+        # which OCRs cleanly. Restart is the bottom item, so press Down until it appears.
+        for _ in range(4):
+            if "restart your" in f.low:
+                break
+            before = f
+            f = self.act("down", lambda g: g.low != before.low, "power menu down", timeout=4)
+        # Hard gate: the focused description MUST be Restart's and never Turn Off's, or abort
+        # without pressing Cross -- a wrong press here powers the console off.
+        if "restart your" not in f.low or "turn off your" in f.low or "unplug" in f.low:
+            self.act("circle", lambda g: g.screen != "power", "cancel power menu")
+            raise RuntimeError("restart: could not confirm Restart focused (text: %s); aborted"
+                               % f.low[:120])
+        log("restart: confirming Restart PS5")
+        self.pad.press("cross")
+        # The console goes down, then comes back to press-PS / picker / home. HDMI may drop
+        # (no signal) mid-reboot, so tolerate capture errors while polling.
+        deadline = time.monotonic() + 240
+        time.sleep(20)
+        while time.monotonic() < deadline:
+            try:
+                g = self.shot()
+                if g.screen in ("press_ps", "picker", "home"):
+                    log("restart: back up at %s" % g.screen)
+                    return self.to_home(user)
+            except (RuntimeError, OSError) as exc:
+                log("restart: waiting (%s)" % str(exc)[:60])
+            time.sleep(6)
+        raise RuntimeError("console did not come back within 240 s after restart")
+
+    def _select_tab(self, f, tab):
+        """Switch the home top tabs (Games <-> Media) and return the home frame on that tab.
+
+        Mechanics (verified live): the tabs sit at the top-left in a fixed order (Games,
+        Media). Up from the tile row moves the cursor onto a tab; left/right toggles the
+        cursor between the two (the view does NOT change on hover); Cross activates the
+        cursor's tab -- which turns bright white and drops focus onto its first tile. The
+        active tab is detectable by brightness (_tab_active); the cursor is a dim outline.
+        """
+        want = tab.lower()
+        foc = _home_focus(f)
+        if foc and center(foc)[1] < f.h * 0.13:   # top-bar icons focused: drop to the tiles
+            f = self.act("down", lambda g: (_home_focus(g) or {"box": [0, 0, 0, 0]})["box"][1] > g.h * 0.2, "tile row")
+        act = _tab_active(f)
+        if act and want in act["text"].lower():
+            return f   # already on that tab
+        # Up to the tab row, left to Games (leftmost), then right onto Media if wanted.
+        self.pad.press("up")
+        time.sleep(self.settle_s)
+        self.pad.press("left")
+        time.sleep(0.4)
+        if want != "games":
+            self.pad.press("right")
+            time.sleep(0.4)
+        self.pad.press("cross")   # activate: the wanted tab turns bright and focuses its first tile
+        # Confirm via the active (bright) tab. The dim tab label is sometimes dropped by OCR,
+        # and shot() would keep returning that one cached frame, so force a fresh read each try.
+        # If the tabs stay unread, proceed anyway: _walk_tiles only finds the app on the right
+        # tab, so a failed switch surfaces there rather than stalling here.
+        for _ in range(6):
+            self.last = None
+            g = self.shot()
+            act = _tab_active(g)
+            if act and want in act["text"].lower():
+                log("tab: %r active" % tab)
+                return g
+            time.sleep(1.0)
+        log("tab: %r not confirmed via OCR; continuing (walk will verify)" % tab)
+        return g
+
+    def _walk_tiles(self, f, wanted, launch, label, start=("play game",)):
+        """Walk the home tile row to the tile matching any of `wanted`, optionally launch it.
+
+        Launch is Cross on the focused tile; port-waiting and any reopen-retry are the
+        caller's job (see to_game / to_app).
+        """
         foc = _home_focus(f)
         if foc and center(foc)[1] < f.h * 0.13:   # top bar focused: drop back to the tiles
             f = self.act("down", lambda g: (_home_focus(g) or {"box": [0, 0, 0, 0]})["box"][1] > g.h * 0.2, "tile row")
-        wanted = [name.lower()] + [a.lower() for a in CONFIG.game_aliases.get(name.lower(), ())]
         way, ends, seen = "right", 0, []
         for _ in range(60):
             foc = _home_focus(f)
@@ -264,31 +459,33 @@ class Nav:
             try:
                 f = self.act(way, lambda g: _home_focus(g) != foc or not similar(g.img, before.img, 2.0),
                              "tile move", timeout=3, retry=way == "right")
-                # Game Library closes the row on the right.
-                at_end = "game library" in (_home_focus(f) or {}).get("text", "").lower()
+                # Game/App Library closes the row on the right.
+                end_text = (_home_focus(f) or {}).get("text", "").lower()
+                at_end = "game library" in end_text or "app library" in end_text
             except RuntimeError:
                 at_end = True   # no move: the leftmost tile
             if at_end:
                 ends += 1
                 if ends == 2:
-                    raise RuntimeError("game %r not in the tile row (saw %s)" % (name, [s for s in seen if s]))
+                    raise RuntimeError("%s not in the tile row (saw %s)" % (label, [s for s in seen if s]))
                 way = "left" if way == "right" else "right"
         else:
-            raise RuntimeError("game %r not found" % name)
-        log("game: %r focused" % text)
+            raise RuntimeError("%s not found" % label)
+        log("tile: %r focused" % text)
         if launch:
-            if not f.has("play game"):
-                raise RuntimeError("%r focused but no Play Game button (%s)" % (text, f.path))
-            log("game: Cross on %s" % name)
+            # Prefer confirming the launch button ("Play Game"/"Start"/...), but it animates
+            # in ~1s after focus and the Media "Start" pill is low-contrast (OCR misses it),
+            # so fall back to the matched tile still being focused before giving up.
+            if start and not any(f.has(s) for s in start):
+                time.sleep(1.0)
+                f = self.shot()
+            foc = _home_focus(f)
+            on_tile = bool(foc and any(w in foc["text"].lower() for w in wanted))
+            if not (on_tile or (start and any(f.has(s) for s in start))):
+                raise RuntimeError("%s focused but no start button (%s)" % (label, f.path))
+            log("tile: Cross on %s" % label)
             self.pad.press("cross")
-            if port:
-                if not CONFIG.console_ip:
-                    raise RuntimeError("console_ip is not set; needed to wait for port %d" % port)
-                if not wait_port(CONFIG.console_ip, port, 90):
-                    raise RuntimeError("%s:%d did not open within 90 s" % (CONFIG.console_ip, port))
-                log("%s:%d open" % (CONFIG.console_ip, port))
-            else:
-                time.sleep(5)
+            time.sleep(5)
             f = self.shot()
         return f
 
@@ -309,14 +506,20 @@ class Nav:
         return self.wait(lambda g: g.screen not in ("closing", "game_menu"), 30, "game closed")
 
 
+def _port_open(ip, port):
+    try:
+        socket.create_connection((ip, port), timeout=1.5).close()
+        return True
+    except OSError:
+        return False
+
+
 def wait_port(ip, port, timeout):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        try:
-            socket.create_connection((ip, port), timeout=1.5).close()
+        if _port_open(ip, port):
             return True
-        except OSError:
-            time.sleep(2)
+        time.sleep(2)
     return False
 
 

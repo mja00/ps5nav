@@ -11,6 +11,7 @@ class Frame:
         self.data, self.path, self.img = data, path, img
         self.platform = None   # PS4/PS5 badge on the focused home tile
         self.w, self.h = img.size
+        self.s = self.h / 720   # pixel-offset scale: heuristics below are tuned in 720p units
         self.blocks = [b for b in blocks if b.get("text") and b["text"].strip().lower() not in JUNK]
         for b in self.blocks:
             b["text"] = " ".join(b["text"].split())
@@ -39,9 +40,10 @@ class Frame:
         return out
 
     def _col(self, x, cy):
-        # 5th-darkest pixel of a 33px column: high only when the column is bright nearly throughout.
-        ys = range(max(0, cy - 16), min(self.h, cy + 17))
-        return sorted(self.img.getpixel((x, y)) for y in ys)[4]
+        # 5th-darkest pixel of a ~33px (720p) column: high only when the column is bright throughout.
+        half = round(16 * self.s)
+        ys = range(max(0, cy - half), min(self.h, cy + half + 1))
+        return sorted(self.img.getpixel((x, y)) for y in ys)[round(4 * self.s)]
 
     def outline_score(self, b, reach=70):
         """Focus ring: a bright vertical edge left of the row text whose top border runs right.
@@ -49,22 +51,27 @@ class Frame:
         The edge alone is not enough: row icons and the right edge of a neighbouring
         pane's focus box are edges too, but have no border line heading right.
         """
+        reach = round(reach * self.s)
+        step = max(1, round(4 * self.s))
         x0 = b["box"][0]
         cy = int(center(b)[1])
-        xs = range(max(4, x0 - reach), max(5, x0 - 4))
-        edges = sorted(((self._col(x, cy) - self._col(x - 4, cy), x) for x in xs), reverse=True)[:3]
+        xs = range(max(step, x0 - reach), max(step + 1, x0 - step))
+        edges = sorted(((self._col(x, cy) - self._col(x - step, cy), x) for x in xs), reverse=True)[:3]
         return max((score for score, x in edges if score > 0 and self._top_border(x, cy)), default=0)
 
     def _top_border(self, x, cy):
-        """A bright horizontal line 8-60 px right of x, 12-45 px above the text centre."""
+        """A bright horizontal line 8-60 px (720p) right of x, 11-45 px above the text centre."""
         px = self.img.load()
-        seg = range(x + 8, min(self.w, x + 60), 2)
+        s = self.s
+        seg = range(x + round(8 * s), min(self.w, x + round(60 * s)), max(1, round(2 * s)))
         if len(seg) < 10:
             return False
+        dy = max(1, round(4 * s))
 
         def row(y):
             return sorted(px[i, y] for i in seg)[len(seg) // 2]
-        return any(row(y) - max(row(y - 4), row(y + 4)) >= 12 for y in range(max(4, cy - 45), cy - 11))
+        return any(row(y) - max(row(y - dy), row(y + dy)) >= 12
+                   for y in range(max(dy, cy - round(45 * s)), cy - round(11 * s)))
 
     def focused_row(self, region=None):
         """The list row wearing the focus outline, or None.
@@ -85,7 +92,8 @@ class Frame:
 
         def same_row(b):
             # A focused row's name and description lines share one outline and left edge.
-            return abs(b["box"][0] - anchor["box"][0]) <= 6 and abs(center(b)[1] - center(anchor)[1]) < 45
+            return (abs(b["box"][0] - anchor["box"][0]) <= round(6 * self.s)
+                    and abs(center(b)[1] - center(anchor)[1]) < round(45 * self.s))
 
         runner = max((s for s, _, i in scored[1:] if not same_row(cands[i])), default=0)
         if best < 12 or best < 2.5 * runner + 5:
