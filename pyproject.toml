@@ -8,6 +8,8 @@ requires-python = ">=3.11"
 dependencies = ["pillow>=10"]
 
 [project.optional-dependencies]
+# `ps5nav power`: SwitchBot Bot over BLE.
+power = ["bleak>=0.22"]
 # The OCR daemon. Install torch/torchvision for your GPU first (CUDA or ROCm wheel index).
 ocr = [
     "torch",

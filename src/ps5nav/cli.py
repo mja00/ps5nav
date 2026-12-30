@@ -1,4 +1,4 @@
-"""Command line: ps5nav where|read|goto|press|close-game|ocrd."""
+"""Command line: ps5nav where|read|goto|press|close-game|power|ocrd."""
 import argparse
 import io
 import json
@@ -9,10 +9,11 @@ from pathlib import Path
 from PIL import Image
 
 from . import __doc__ as PKG_DOC
+from . import power
 from .config import CONFIG
 from .nav import Nav
 from .ocr import ocrd_start, ocrd_stop, ocrd_up
-from .pad import PadBusy
+from .pad import PadBusy, PadLock
 from .screens import read_frame
 
 def report(f, as_json=False):
@@ -23,6 +24,28 @@ def report(f, as_json=False):
     print("screen: %s\nfocus:  %s%s\nframe:  %s" % (f.screen, f.focus(), " [%s]" % f.platform if f.platform else "", f.path))
     for b in sorted(f.blocks, key=lambda b: (b["box"][1] // 20, b["box"][0])):
         print("  %-6s %-22s %s" % (b["type"][:6], "%d,%d-%d,%d" % tuple(b["box"]), b["text"]))
+
+
+def run_power(args):
+    if args.action == "scan":
+        bots = power.scan()
+        if args.json:
+            print(json.dumps(bots, indent=1))
+        else:
+            print("\n".join("%(address)s  %(rssi)d dBm" % b for b in bots) or "no SwitchBot Bot in range")
+        return 0 if bots else 1
+    # Same lock as the pad: cutting the power under another agent's walk is worse than a stray press.
+    PadLock(wait=args.wait_lock).acquire()
+    if args.action == "status":
+        info = power.status()
+        print(json.dumps(info, indent=1) if args.json else "\n".join("%s: %s" % kv for kv in info.items()))
+        return 0
+    if args.action == "press":
+        power.press(args.hold)
+    else:
+        {"panic": power.panic, "hang": power.hang, "shutdown": power.shutdown, "rest": power.rest}[args.action]()
+    print("power %s: done (the Bot acknowledged; the console's state was not checked)" % args.action)
+    return 0
 
 
 def main():
@@ -45,9 +68,14 @@ def main():
     p.add_argument("--n", type=int, default=1)
     p.add_argument("--hold", type=int, help="hold for ms instead of a tap")
     sub.add_parser("close-game")
+    w = sub.add_parser("power", help="press the physical power button with a SwitchBot Bot")
+    w.add_argument("action", choices=("panic", "hang", "shutdown", "rest", "press", "status", "scan"))
+    w.add_argument("--hold", type=int, default=0, metavar="S", help="with press: hold for S seconds instead of a tap")
     o = sub.add_parser("ocrd")
     o.add_argument("action", choices=("start", "stop", "status"))
     args = ap.parse_args()
+    if args.cmd == "power" and args.hold and args.action != "press":
+        ap.error("--hold only applies to `power press`; set the other durations under [power] in config.toml")
 
     if args.cmd == "ocrd":
         if args.action == "start":
@@ -66,6 +94,8 @@ def main():
         report(read_frame(data, args.file, img), args.json)
         return 0
     try:
+        if args.cmd == "power":
+            return run_power(args)
         nav = Nav(lock_wait=args.wait_lock)
         if args.cmd in ("where", "read"):
             f = nav.shot()

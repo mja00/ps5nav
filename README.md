@@ -33,6 +33,12 @@ ps5nav goto jailbreak                # launch the configured autoloader under Me
 ps5nav goto restart                  # reboot (Power > Restart PS5; picks Restart by description, aborts if unsure)
 ps5nav close-game                    # control center > switcher > Close Game
 ps5nav press cross [--n 2] [--hold 1000]   # one input, then report the screen
+ps5nav power panic                   # kernel panic: tap the physical power button, wait 20 s, tap to boot
+ps5nav power hang                    # system hang: hold 20 s to force it off, then tap to boot
+ps5nav power shutdown                # hold 5 s
+ps5nav power rest                    # hold 2 s
+ps5nav power press [--hold S]        # one tap (boots a console that is off), or a hold
+ps5nav power status|scan             # Bot battery and mode | find Bots in range
 ps5nav ocrd start|stop|status
 ```
 
@@ -58,6 +64,7 @@ driving `ps5nav` fails with `busy: pad in use by pid N: ...` (exit 3) unless giv
 |------|------|
 | Pad | Raspberry Pi Zero W (any Linux board with a USB device controller works) on a PS5 USB port, running `pi/ps5padd.py`. |
 | Screen | Any HDMI capture that serves a still frame over HTTP (`hdmi_url`); 720p or 1080p (the UI heuristics scale). |
+| Power (optional) | A [SwitchBot Bot](https://www.switch-bot.com/products/switchbot-bot) stuck over the console's power button, within Bluetooth range of the machine running `ps5nav`. |
 | OCR | `tesseract` (default backend, fast, reads the Latin UI well at 1080p), or a GPU with ~8 GB free for [baidu/Unlimited-OCR](https://huggingface.co/baidu/Unlimited-OCR) (the `model` backend; needed for non-Latin tiles e.g. Japanese game titles). |
 
 ## Install
@@ -108,6 +115,28 @@ port = 9021                          # wait for console_ip:port after launch (0 
 retries = 8                          # close+reopen the flaky exploit app until the port opens
 restart_every = 0                    # reboot after this many fails in a row (0 = off; `goto restart` is manual)
 ```
+
+### The power button (SwitchBot Bot)
+
+1. `pip install -e '.[power]'` (adds [bleak](https://github.com/hbldh/bleak)); no hub or cloud account is used.
+2. Leave the Bot in **press mode** with no password. Close the SwitchBot app: the Bot accepts one connection at a time.
+3. `ps5nav power scan`, then put the address in the config:
+
+```toml
+[power]
+bot = "AA:BB:CC:DD:EE:FF"
+panic_wait = 20                      # whole seconds; these are the defaults
+hang_hold = 20
+hang_wait = 10
+shutdown_hold = 5
+rest_hold = 2
+```
+
+`power` needs neither the pad nor the screen, so it works on a dead console, but it
+cannot tell what state the console is in. Check first (`ps5nav where`): on a console
+that is already **off**, `rest` and `shutdown` turn it on, and a hold of about 7 s or
+more (`hang`) starts Safe Mode. If a press is reported as sent but not acknowledged,
+check the console before repeating it.
 
 ### The pad (Pi Zero W)
 

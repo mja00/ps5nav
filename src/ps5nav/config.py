@@ -20,6 +20,14 @@
     port = 9021                      # wait for console_ip:port after launch (0 = don't wait)
     retries = 8                      # close+reopen the flaky exploit app this many times until port opens
     restart_every = 0                # reboot after this many fails (0 = off); picks Restart by description, aborts if unsure
+
+    [power]                          # `ps5nav power`: SwitchBot Bot on the console's power button (whole seconds)
+    bot = "AA:BB:CC:DD:EE:FF"        # its BLE address, from `ps5nav power scan`
+    panic_wait = 20                  # panic: tap, wait this long, tap to boot
+    hang_hold = 20                   # hang: hold this long, ...
+    hang_wait = 10                   # ... wait this long, tap to boot
+    shutdown_hold = 5
+    rest_hold = 2
 """
 import os
 import sys
@@ -50,6 +58,12 @@ class Config:
     jailbreak_port: int = 0
     jailbreak_retries: int = 8
     jailbreak_restart_every: int = 0   # auto-reboot off by default; the reopen loop lands the exploit fast
+    power_bot: str = ""
+    power_panic_wait: int = 20
+    power_hang_hold: int = 20
+    power_hang_wait: int = 10
+    power_shutdown_hold: int = 5
+    power_rest_hold: int = 2
 
 
 def load():
@@ -57,6 +71,7 @@ def load():
     if CONFIG_PATH.exists():
         with open(CONFIG_PATH, "rb") as f:
             data = tomllib.load(f)
+    data.update({"power_" + k: v for k, v in data.get("power", {}).items()})
     cfg = Config()
     for name, default in vars(Config()).items():
         value = os.environ.get("PS5NAV_" + name.upper(), data.get(name))

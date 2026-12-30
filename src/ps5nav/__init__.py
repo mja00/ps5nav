@@ -9,6 +9,11 @@
     ps5nav goto restart                # reboot the console (Power > Restart PS5, description-verified)
     ps5nav close-game                  # control center > switcher > Close Game
     ps5nav press cross [--n 2] [--hold 1000]
+    ps5nav power panic                 # physical button (SwitchBot): tap, wait 20 s, tap to boot
+    ps5nav power hang                  # hold 20 s to force off, then tap to boot
+    ps5nav power shutdown | rest       # hold 5 s | 2 s; only while the console is on
+    ps5nav power press [--hold S]      # one tap (boots a console that is off), or a hold
+    ps5nav power status | scan         # Bot battery and mode | find Bots in range
     ps5nav ocrd start|stop|status
 
 Input is a USB gadget pad (pi/ps5padd.py on a Pi Zero), the picture is an HDMI
